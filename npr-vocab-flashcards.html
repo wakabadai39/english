@@ -659,13 +659,14 @@
 <div class="stage" id="stage"></div>
 
 <div class="controls" id="controls">
-  <button class="btn skip" id="skipBtn">次へ (まだ)</button>
+  <button class="btn skip" id="skipBtn">次へ →</button>
   <button class="btn master" id="masterBtn">習得済み ✓</button>
 </div>
 
 <div class="controls-secondary" id="controlsSecondary">
   <button class="btn-small" id="prevBtn">← 一つ前に戻る</button>
   <button class="btn-small" id="restartBtn">⟲ 最初に戻る</button>
+  <button class="btn-small" id="unmBtn">✗ 未習得だけ</button>
 </div>
 
 <div class="review-mode-row">
@@ -717,6 +718,7 @@ let currentSource = 'ALL';
 let reviewMode = false;
 let reviewFilter = 'due';
 let studyScope = 'all';
+let onlyUnm = false;
 try{ studyScope = localStorage.getItem('npr-vocab-scope') || 'all'; }catch(e){}
 let reviewIndex = 0;
 let reviewConfirmed = new Set();
@@ -770,7 +772,7 @@ function buildDeck(){
   } else {
     const dueList = pool.filter(w => isDue(w.idx));
     // 全単語モード：本日の対象を先頭に、残り（習得済みなど）を後ろに並べる。何度でも出題できる。
-    deck = studyScope === 'all' ? dueList.concat(pool.filter(w => !isDue(w.idx))) : dueList;
+    deck = onlyUnm ? pool.filter(w => getState(w.idx).box === 0) : (studyScope === 'all' ? dueList.concat(pool.filter(w => !isDue(w.idx))) : dueList);
   }
   originalOrder = deck.slice();
   history = [];
@@ -793,6 +795,7 @@ function renderSourceFilter(){
   });
   sel.addEventListener('change', () => {
     currentSource = sel.value;
+    onlyUnm = false;
     buildDeck();
     render();
   });
@@ -968,7 +971,7 @@ function attachSpeakHandler(current){
     masterCb.addEventListener('click', (e) => e.stopPropagation());
     masterCb.addEventListener('change', (e) => {
       if(reviewMode) return;
-      nextCard(e.target.checked);
+      setMastered(current.idx, e.target.checked);
     });
   }
 }
@@ -1017,7 +1020,7 @@ function render(){
                 ? 'まだ一度も「マスター」にチェックを入れた単語がありません。<br>通常モードで単語を学習すると、ここに復習対象として表示されます。'
                 : 'このサイクルに該当する単語は今のところありません。')
           : (studyScope === 'all' ? 'この範囲の単語をすべてやり終えました。<br>下のボタンで、何度でも最初からやり直せます。' : '本日の新規学習・復習はこれで終わりです。<br>上の「出題範囲」を「全単語」にすると、何度でも出題できます。')}</p>
-        ${(!reviewMode && studyScope === 'all') ? '<button class="btn-small" onclick="restartDeck()">⟲ もう一度最初から</button>' : ''}
+        ${!reviewMode ? '<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:10px"><button class="btn-small" onclick="restartUnmastered()">✗ 未習得だけもう一度</button><button class="btn-small" onclick="restartDeck()">⟲ 全部最初から</button></div>' : ''}
       </div>
     `;
     controls.style.display = 'none';
@@ -1088,6 +1091,18 @@ function showFront(){
 // ---------- Normal (first-time learning) mode ----------
 // Grading here intentionally shrinks the live queue as you go, since the
 // point of this mode is to whittle down to only the words you don't know yet.
+function setMastered(idx, on){
+  const st = getState(idx);
+  if(on){
+    if(st.box < 1){ st.box = 1; st.nextReview = addDays(todayStr(), BOX_INTERVALS_DAYS[0]); }
+  } else {
+    st.box = 0; st.nextReview = todayStr();
+  }
+  progress[idx] = st;
+  saveProgress();
+  updateProgress();
+}
+
 function nextCard(gotIt){
   const card = document.getElementById('currentCard');
   if(!card){ return; }
@@ -1103,7 +1118,13 @@ function nextCard(gotIt){
 
   const st = getState(current.idx);
   const wasDue = isDue(current.idx);
-  if(gotIt){
+  if(gotIt === 'keep'){
+    // 手動で次へ：状態は変えない。ただし、復習日を迎えたマスター済みの語をチェックしたまま進めたら復習成功として間隔を進める
+    if(st.box >= 1 && wasDue){
+      st.box = Math.min(MAX_BOX, st.box + 1);
+      st.nextReview = addDays(todayStr(), BOX_INTERVALS_DAYS[st.box - 1]);
+    }
+  } else if(gotIt){
     // すでに復習日が先に設定されている単語を再度チェックしても、間隔は進めない（何度やっても安全）
     if(wasDue){
       st.box = Math.min(MAX_BOX, st.box + 1);
@@ -1175,13 +1196,20 @@ function confirmReview(){
   }, 260);
 }
 
+function restartUnmastered(){
+  onlyUnm = true;
+  buildDeck();
+  render();
+}
+
 function restartDeck(){
+  onlyUnm = false;
   buildDeck();
   render();
 }
 
 document.getElementById('skipBtn').addEventListener('click', () => {
-  if(reviewMode) reviewNext(); else nextCard(false);
+  if(reviewMode) reviewNext(); else nextCard('keep');
 });
 document.getElementById('masterBtn').addEventListener('click', () => {
   if(reviewMode) confirmReview(); else nextCard(true);
@@ -1225,11 +1253,11 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     flipCard();
   } else if(e.code === 'ArrowRight'){
-    if(reviewMode) reviewNext(); else nextCard(false);
+    if(reviewMode) reviewNext(); else nextCard('keep');
   } else if(e.code === 'ArrowLeft'){
     if(reviewMode) reviewPrev(); else prevCard();
   } else if(e.code === 'Enter'){
-    if(reviewMode) confirmReview(); else nextCard(true);
+    if(reviewMode) confirmReview(); else { const cb = document.getElementById('masterCb'); if(cb){ cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); } }
   }
 });
 
@@ -1238,7 +1266,9 @@ window.addEventListener('resize', () => { if(!flipped) fitWordFont(); });
 renderSourceFilter();
 const scopeSel = document.getElementById('scopeSelect');
 scopeSel.value = studyScope;
+document.getElementById('unmBtn').addEventListener('click', restartUnmastered);
 scopeSel.addEventListener('change', () => {
+  onlyUnm = false;
   studyScope = scopeSel.value;
   try{ localStorage.setItem('npr-vocab-scope', studyScope); }catch(e){}
   if(!reviewMode){ buildDeck(); render(); }
